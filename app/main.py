@@ -153,7 +153,7 @@ def create_app(config: HPCConfig, db_path: Path):
 
 def main():
     parser = argparse.ArgumentParser(description="hpc-sim dashboard")
-    parser.add_argument("--config", default="config.json", help="HPCConfig JSON file")
+    parser.add_argument("--config", default="configs/aqua.yaml", help="HPC profile (YAML or JSON)")
     parser.add_argument("--db", default="cases.db", help="SQLite database path")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()

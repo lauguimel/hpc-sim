@@ -12,6 +12,8 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Optional
 
+import yaml
+
 
 @dataclass
 class SchedulerConfig:
@@ -63,10 +65,45 @@ class HPCConfig:
 
     @classmethod
     def load(cls, path: str | Path) -> HPCConfig:
-        data = json.loads(Path(path).read_text())
-        if "scheduler" in data and isinstance(data["scheduler"], dict):
-            data["scheduler"] = SchedulerConfig(**data["scheduler"])
-        return cls(**data)
+        """Load from JSON or YAML (structured or flat)."""
+        p = Path(path)
+        raw = yaml.safe_load(p.read_text()) if p.suffix in (".yaml", ".yml") else json.loads(p.read_text())
+
+        if p.suffix in (".yaml", ".yml"):
+            raw = cls._from_yaml_dict(raw)
+
+        if "scheduler" in raw and isinstance(raw["scheduler"], dict):
+            raw["scheduler"] = SchedulerConfig(**raw["scheduler"])
+        return cls(**raw)
+
+    @staticmethod
+    def _from_yaml_dict(d: dict) -> dict:
+        """Map the structured YAML format to flat HPCConfig fields."""
+        flat: dict[str, Any] = {}
+        conn = d.get("connection", {})
+        flat["hpc_host"] = conn.get("hpc_host", "aqua.qut.edu.au")
+        flat["username"] = conn.get("username")
+        flat["remote_base_dir"] = conn.get("remote_base_dir", "/scratch")
+
+        ctr = d.get("container", {})
+        flat["apptainer_wrapper"] = ctr.get("apptainer_wrapper")
+
+        res = d.get("resources", {})
+        local = d.get("local", {})
+        flat["local_base_dir"] = str(Path(local["local_base_dir"]).expanduser()) if local.get("local_base_dir") else None
+        flat["scheduler"] = SchedulerConfig(
+            type=res.get("scheduler", "pbs"),
+            queue=res.get("queue", "workq"),
+            default_ncpus=res.get("default_ncpus", 6),
+            default_mem=res.get("default_mem", "8GB"),
+            default_walltime=res.get("default_walltime", "8:00:00"),
+            gpu=res.get("gpu", False),
+        )
+
+        mon = d.get("monitoring", {})
+        flat["check_interval"] = mon.get("check_interval", 300)
+        flat["max_retries"] = mon.get("max_retries", 3)
+        return flat
 
     # ------------------------------------------------------------------ #
     # Convenience

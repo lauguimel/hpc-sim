@@ -1,0 +1,25 @@
+# hpc-sim — HPC profile for QUT Aqua cluster (PBS)
+# Copy and adapt for other clusters.
+
+connection:
+  hpc_host: aqua.qut.edu.au
+  username: maitreje
+  remote_base_dir: /scratch/maitreje/hpc-sim
+
+container:
+  apptainer_wrapper: OF9_RT.sh   # script that sources the container env
+  # apptainer_image: /data/maitreje/containers/openfoam9.sif  # alternative
+
+resources:
+  default_ncpus: 12
+  default_mem: 8GB
+  default_walltime: "4:00:00"
+  queue: workq
+  scheduler: pbs                 # pbs | slurm
+
+local:
+  local_base_dir: ~/hpc-sim-local  # where fetched results are stored
+
+monitoring:
+  check_interval: 300            # seconds between convergence polls
+  max_retries: 3
