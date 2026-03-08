@@ -406,6 +406,10 @@ class CaseDatabase:
             result.append(d)
         return result
 
+    def get_all_cases(self) -> list[dict]:
+        """Return all cases in the database (alias for :meth:`list_cases`)."""
+        return self.list_cases()
+
     def count_by_state(self, group_name: str | None = None) -> dict[str, int]:
         """Count cases grouped by state.
 
