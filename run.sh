@@ -74,8 +74,8 @@ setup_env() {
 
 # ── test SSH ──────────────────────────────────────────────────────────────────
 test_ssh() {
-    host=$(python3 -c "import yaml; c=yaml.safe_load(open('$PROFILE')); print(c['connection']['hpc_host'])")
-    user=$(python3 -c "import yaml; c=yaml.safe_load(open('$PROFILE')); print(c['connection'].get('username',''))")
+    host=$(conda_run python -c "import yaml; c=yaml.safe_load(open('$PROFILE')); print(c['connection']['hpc_host'])")
+    user=$(conda_run python -c "import yaml; c=yaml.safe_load(open('$PROFILE')); print(c['connection'].get('username',''))")
     yellow "\n  Testing SSH → ${user}@${host}..."
     if ssh -o ConnectTimeout=5 -o BatchMode=yes "${user}@${host}" true 2>/dev/null; then
         green "  SSH OK"
