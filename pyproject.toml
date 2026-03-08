@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hpc-sim"
+version = "0.1.0"
+description = "Solver-agnostic HPC simulation manager with remote mesh/result viewer"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+    {name = "Guillaume Maitre"},
+]
+
+dependencies = [
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "jinja2>=3.1",
+    "pyyaml>=6.0",
+    "paramiko>=3.0",
+]
+
+[project.optional-dependencies]
+viewer = [
+    "trame>=3.0",
+    "trame-vuetify>=2.0",
+    "trame-vtk>=2.0",
+    "pyvista>=0.43",
+    "vtk>=9.3",
+]
+foam = ["foamlib"]
+slurm = []
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "foamlib",
+    "trame>=3.0",
+    "trame-vuetify>=2.0",
+    "trame-vtk>=2.0",
+    "pyvista>=0.43",
+]
+
+[project.scripts]
+hpc-sim = "hpc_sim.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
