@@ -14,9 +14,12 @@ import pyvista as pv
 from hpc_sim.core.config import HPCConfig
 from hpc_sim.core.db import CaseDatabase
 from hpc_sim.core.ssh import SSHExecutor
+from hpc_sim.convergence import ConvergenceMonitor
+from hpc_sim.exporter import ResultExporter
 from hpc_sim.inventory import CaseInventory, CaseInventoryBuilder
 from hpc_sim.lazy_fetch import LazyFetcher
 from hpc_sim.solvers.openfoam import OpenFOAMAdapter
+from hpc_sim.sweep import SweepGenerator
 
 
 class Engine:
@@ -106,6 +109,48 @@ class Engine:
                 self.mesh = reader.read()
 
         return self.mesh is not None
+
+    # ── Sweep / Export ───────────────────────────────────────────────────
+
+    def launch_sweep(self, yaml_path: str) -> int:
+        """Generate cases from a YAML sweep config and insert them into DB.
+
+        Args:
+            yaml_path: Path to the YAML sweep configuration file.
+
+        Returns:
+            Number of cases generated.
+        """
+        gen = SweepGenerator(yaml_path, self.db)
+        case_ids = gen.generate()
+        return len(case_ids)
+
+    def poll_convergence(self, case_ids: Optional[list[str]] = None) -> dict[str, str]:
+        """Poll active cases and update convergence state in DB.
+
+        Args:
+            case_ids: Optional list of case IDs to restrict polling.
+
+        Returns:
+            Mapping case_id -> action string (e.g. "updated", "no_log").
+        """
+        monitor = ConvergenceMonitor()
+        return monitor.poll(self.db, self.ssh, self.solver, case_ids=case_ids)
+
+    def export_results(self, output_path: str, format: str = "csv") -> Path:
+        """Export all case results to a file.
+
+        Args:
+            output_path: Destination file path.
+            format: "csv" or "parquet".
+
+        Returns:
+            Path to the written file.
+        """
+        exporter = ResultExporter(self.db)
+        if format == "parquet":
+            return exporter.to_parquet(output_path)
+        return exporter.to_csv(output_path)
 
     # ── Helpers ──────────────────────────────────────────────────────────
 

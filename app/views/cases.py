@@ -50,6 +50,7 @@ class CasesView:
         self.state.cases_rows = rows
         self.state.cases_selected = []
         self.state.cases_search = ""
+        self.state.sweep_yaml_path = ""
 
         with v3.VRow():
             # Search
@@ -91,6 +92,36 @@ class CasesView:
                     size="small",
                     style="margin-left: 8px;",
                 )
+                v3.VBtn(
+                    "Export CSV",
+                    prepend_icon="mdi-file-delimited",
+                    click=self._export_csv,
+                    variant="tonal",
+                    size="small",
+                    style="margin-left: 8px;",
+                )
+
+        # Sweep launch toolbar
+        with v3.VRow(style="margin-top: 4px;"):
+            with v3.VCol(cols=6):
+                v3.VTextField(
+                    v_model=("sweep_yaml_path", ""),
+                    label="Sweep YAML path",
+                    prepend_inner_icon="mdi-file-cog",
+                    density="compact",
+                    hide_details=True,
+                    clearable=True,
+                )
+            with v3.VCol(cols="auto"):
+                v3.VBtn(
+                    "Launch Sweep",
+                    prepend_icon="mdi-rocket-launch",
+                    click=self._launch_sweep,
+                    disabled=("!sweep_yaml_path",),
+                    color="secondary",
+                    variant="tonal",
+                    size="small",
+                )
 
         # Data table
         v3.VDataTable(
@@ -123,6 +154,25 @@ class CasesView:
 
     def _refresh(self):
         self.state.cases_rows = self._get_rows()
+
+    def _launch_sweep(self):
+        yaml_path = self.state.sweep_yaml_path
+        if not yaml_path:
+            self.state.status_msg = "❌ No YAML path provided"
+            return
+        try:
+            count = self.engine.launch_sweep(yaml_path)
+            self.state.status_msg = f"✅ Launched sweep: {count} cases created"
+            self.state.cases_rows = self._get_rows()
+        except Exception as exc:
+            self.state.status_msg = f"❌ Sweep failed: {exc}"
+
+    def _export_csv(self):
+        try:
+            path = self.engine.export_results("results.csv")
+            self.state.status_msg = f"✅ Exported to {path}"
+        except Exception as exc:
+            self.state.status_msg = f"❌ Export failed: {exc}"
 
     def _get_rows(self) -> list[dict]:
         rows = self.engine.get_all_cases()

@@ -28,7 +28,7 @@ Test command: conda run -n hpc-sim pytest tests/ -x -q
 
 **Success test:** `tests/test_jobscript.py::test_pbs_script_contains_solver_command` — instantiate `JobScriptGenerator` with `OpenFOAMAdapter` + default `SchedulerConfig`, render a script, assert it contains `bash Allrun` and the correct `#PBS -l select=` directive.
 
-**Status:** pending
+**Status:** done
 
 ---
 
@@ -42,7 +42,7 @@ Test command: conda run -n hpc-sim pytest tests/ -x -q
 
 **Success test:** `tests/test_convergence.py::test_parse_log_extracts_residuals` — feed a synthetic OpenFOAM log string (with `Time =`, `Solving for`, `End`) to `OpenFOAMAdapter.parse_log()`, assert residuals dict has the right fields, `converged=True`, and `latest_time` is correct.
 
-**Status:** pending
+**Status:** done
 
 ---
 
@@ -56,7 +56,7 @@ Test command: conda run -n hpc-sim pytest tests/ -x -q
 
 **Success test:** `tests/test_exporter.py::test_export_csv_round_trip` — create an in-memory DB with 5 cases (with `parameters` and `results`), call `ResultExporter.to_csv(tmp_path / "out.csv")`, reload with `pd.read_csv`, assert column count and row count are correct.
 
-**Status:** pending
+**Status:** done
 
 ---
 
@@ -71,4 +71,4 @@ Wire `SweepGenerator`, `Submitter`, `ConvergenceMonitor`, and `ResultExporter` i
 
 **Success test:** `tests/test_engine_unit.py::test_engine_get_all_cases_returns_list` — instantiate `Engine` with an in-memory DB (mock `SSHExecutor` and `OpenFOAMAdapter`), call `engine.get_all_cases()`, assert it returns a list (verifies the `get_all_cases` / `list_cases` fix from Phase 1 is exercised end-to-end through the Engine layer).
 
-**Status:** pending
+**Status:** done
