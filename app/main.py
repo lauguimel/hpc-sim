@@ -5,9 +5,9 @@ Usage:
     python app/main.py --config config.json --db cases.db
 
 Layout:
-    Left panel  : case list + controls
-    Right panel : 3D viewer (VTK) or convergence plot
-    Bottom bar  : status / progress
+    Home view   : project cards with KPI chips
+    Cases view  : per-project case table with group filter + action bar
+    Right drawer: 3D viewer / convergence / files / stats
 """
 
 from __future__ import annotations
@@ -16,15 +16,30 @@ import argparse
 from pathlib import Path
 
 from trame.app import get_server
-from trame.ui.vuetify3 import SinglePageWithDrawerLayout
+from trame.ui.vuetify3 import SinglePageLayout
 from trame.widgets import vuetify3 as v3
-from trame.widgets import vtk as vtkw
+from trame.widgets import client as trame_client
 
 from hpc_sim.core.config import HPCConfig
 from app.engine import Engine
+from app.views.home import HomeView
 from app.views.cases import CasesView
-from app.views.viewer import ViewerView
-from app.views.files import FilesView
+from app.views.drawer import DrawerView
+
+# Dark-theme CSS injected at page load
+_DARK_CSS = """
+body, .v-application { background: #0f1117 !important; color: #e0e0e0; }
+.v-card { background: #1a1d27 !important; }
+.v-data-table { background: #1a1d27 !important; }
+.v-navigation-drawer { background: #1a1d27 !important; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+.chip-running { animation: pulse 2s infinite; }
+.action-bar {
+  position: fixed; bottom: 0; left: 0; width: 100%;
+  background: #1a1d27; border-top: 1px solid #2196f3;
+  z-index: 200; padding: 8px 16px;
+}
+"""
 
 
 def create_app(config: HPCConfig, db_path: Path):
@@ -34,39 +49,56 @@ def create_app(config: HPCConfig, db_path: Path):
     engine = Engine(config=config, db_path=db_path)
 
     # ── Shared state ──────────────────────────────────────────────────────
-    state.active_tab = "cases"          # "cases" | "viewer" | "files"
+    state.active_view = "home"          # "home" | "project"
+    state.active_project_id = None
+    state.drawer_open = False
+    state.drawer_mode = None            # "viewer" | "convergence" | "files" | "stats"
+    state.drawer_case_id = None
+    state.drawer_convergence_img = ""
+    state.drawer_files = []
+    state.drawer_stats = []
     state.active_case_id = None
     state.active_field = "p"
+    state.active_time = None
     state.available_times = []
     state.available_fields = []
     state.loading = False
     state.status_msg = "Ready"
+    state.import_manifest_path = ""
+    state.new_sweep_yaml_path = ""
+
+    # ── Views ─────────────────────────────────────────────────────────────
+    home_view   = HomeView(engine=engine, ctrl=ctrl, state=state)
+    cases_view  = CasesView(engine=engine, ctrl=ctrl, state=state)
+    drawer_view = DrawerView(engine=engine, ctrl=ctrl, state=state)
 
     # ── Controllers ───────────────────────────────────────────────────────
-    @ctrl.set("select_case")
-    def select_case(case_id: str):
-        state.loading = True
-        state.status_msg = f"Loading case {case_id}..."
-        engine.load_case(case_id)
-        state.active_case_id = case_id
-        state.available_times = engine.available_times
-        state.loading = False
-        state.status_msg = f"Case {case_id} loaded — {len(engine.available_times)} timesteps"
+    @ctrl.set("open_drawer_viewer")
+    def open_drawer_viewer(case_id: str):
+        drawer_view.open_viewer(case_id)
 
-    @ctrl.set("load_timestep")
-    def load_timestep(time: float):
-        state.loading = True
-        state.status_msg = f"Fetching t={time}..."
-        ok = engine.load_timestep(time, field=state.active_field)
-        state.available_fields = engine.available_fields
-        state.loading = False
-        state.status_msg = "Ready" if ok else "Failed to load timestep"
-        if ok:
-            ctrl.view_update()
+    @ctrl.set("open_drawer_convergence")
+    def open_drawer_convergence(case_id: str):
+        drawer_view.open_convergence(case_id)
+
+    @ctrl.set("open_drawer_files")
+    def open_drawer_files(case_id: str):
+        drawer_view.open_files(case_id)
+
+    @ctrl.set("open_drawer_stats")
+    def open_drawer_stats(case_id: str):
+        drawer_view.open_stats(case_id)
+
+    @ctrl.set("refresh_cases")
+    def refresh_cases():
+        state.cases_data = cases_view._get_rows()
 
     # ── Layout ────────────────────────────────────────────────────────────
-    with SinglePageWithDrawerLayout(server, full_height=True) as layout:
+    with SinglePageLayout(server, full_height=True) as layout:
         layout.title.set_text("hpc-sim")
+
+        # Inject dark-theme CSS
+        trame_client.Style(_DARK_CSS)
 
         # Toolbar
         with layout.toolbar:
@@ -78,61 +110,28 @@ def create_app(config: HPCConfig, db_path: Path):
             )
             v3.VBtn(
                 icon="mdi-refresh",
-                click=lambda: state.flush(),
+                click=refresh_cases,
                 flat=True,
             )
 
-        # Left drawer — navigation
-        with layout.drawer as drawer:
-            drawer.width = 300
-            with v3.VList(density="compact"):
-                v3.VListItem(
-                    title="Cases",
-                    prepend_icon="mdi-table",
-                    active=("active_tab === 'cases'",),
-                    click="active_tab = 'cases'",
-                )
-                v3.VListItem(
-                    title="3D Viewer",
-                    prepend_icon="mdi-cube-outline",
-                    active=("active_tab === 'viewer'",),
-                    click="active_tab = 'viewer'",
-                    disabled=("active_case_id === null",),
-                )
-                v3.VListItem(
-                    title="Files",
-                    prepend_icon="mdi-folder-sync",
-                    active=("active_tab === 'files'",),
-                    click="active_tab = 'files'",
-                    disabled=("active_case_id === null",),
-                )
-
-            v3.VDivider()
-
-            # Case info if one is selected
-            with v3.VListItem(v_if="active_case_id"):
-                v3.VListItemTitle(v_text="active_case_id")
-                v3.VListItemSubtitle(
-                    v_text="`${available_times.length} timesteps`"
-                )
-
-        # Main content — tab-based
+        # Main content — view router
         with layout.content:
-            # Cases tab
-            with v3.VContainer(v_if="active_tab === 'cases'", fluid=True):
-                CasesView(engine=engine, ctrl=ctrl, state=state).build()
-
-            # Viewer tab
             with v3.VContainer(
-                v_if="active_tab === 'viewer'",
+                v_if="active_view === 'home'",
                 fluid=True,
-                style="height: calc(100vh - 64px); padding: 0;",
+                style="padding: 24px;",
             ):
-                ViewerView(engine=engine, ctrl=ctrl, state=state).build()
+                home_view.build()
 
-            # Files tab
-            with v3.VContainer(v_if="active_tab === 'files'", fluid=True):
-                FilesView(engine=engine, ctrl=ctrl, state=state).build()
+            with v3.VContainer(
+                v_if="active_view === 'project'",
+                fluid=True,
+                style="padding: 16px; padding-bottom: 80px;",
+            ):
+                cases_view.build()
+
+            # Right-side drawer (rendered once, always present)
+            drawer_view.build()
 
         # Status bar
         with layout.footer:

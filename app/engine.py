@@ -13,6 +13,7 @@ import pyvista as pv
 
 from hpc_sim.core.config import HPCConfig
 from hpc_sim.core.db import CaseDatabase
+from hpc_sim.core.pbs import PBSManager, SlurmManager
 from hpc_sim.core.ssh import SSHExecutor
 from hpc_sim.convergence import ConvergenceMonitor
 from hpc_sim.exporter import ResultExporter
@@ -112,6 +113,29 @@ class Engine:
 
     # ── Sweep / Export ───────────────────────────────────────────────────
 
+    def import_project(self, manifest_path: str) -> int:
+        """Import cases from an hpc-sim native JSON manifest.
+
+        Args:
+            manifest_path: Path to the manifest JSON file.
+
+        Returns:
+            Number of cases imported.
+        """
+        from hpc_sim.importer import ProjectImporter
+        importer = ProjectImporter(self.db)
+        case_ids = importer.from_hpc_manifest(Path(manifest_path))
+        return len(case_ids)
+
+    def get_project_summary(self) -> list[dict]:
+        """Return project summaries with per-state case counts.
+
+        Returns:
+            List of dicts with ``project_id``, ``name``, ``profile_path``,
+            and ``counts`` (mapping state -> count, plus ``total``).
+        """
+        return self.db.get_project_summary()
+
     def launch_sweep(self, yaml_path: str) -> int:
         """Generate cases from a YAML sweep config and insert them into DB.
 
@@ -151,6 +175,75 @@ class Engine:
         if format == "parquet":
             return exporter.to_parquet(output_path)
         return exporter.to_csv(output_path)
+
+    # ── Scheduler ────────────────────────────────────────────────────────
+
+    def get_scheduler(self) -> PBSManager | SlurmManager:
+        """Return the appropriate scheduler manager based on config.
+
+        Returns:
+            :class:`SlurmManager` when ``config.scheduler.type == "slurm"``,
+            otherwise :class:`PBSManager`.
+        """
+        if self.config.scheduler.type == "slurm":
+            return SlurmManager(self.ssh)
+        return PBSManager(self.ssh)
+
+    # ── UI helpers ───────────────────────────────────────────────────────
+
+    def get_contextual_actions(self, case_ids: list[str]) -> list[str]:
+        """Return list of valid action names for the given selection.
+
+        Args:
+            case_ids: List of case IDs in the selection.
+
+        Returns:
+            List of action name strings relevant to the current states.
+        """
+        states: set[str] = set()
+        for cid in case_ids:
+            if not cid:
+                continue
+            row = self.db.get_case(cid)
+            if row:
+                states.add(row["state"])
+        actions: list[str] = []
+        if "created" in states:
+            actions.extend(["submit"])
+        if "running" in states:
+            actions.extend(["poll", "cancel"])
+        if "completed" in states or "downloaded" in states:
+            actions.extend(["download", "export"])
+        if "failed" in states:
+            actions.extend(["retry", "inspect_log"])
+        return actions
+
+    def open_drawer_viewer(self, case_id: str) -> None:
+        """Select a case for the drawer 3D viewer.
+
+        Args:
+            case_id: Case to visualise.
+        """
+        self.active_case_id = case_id
+        # Populate available_times via fetcher if SSH available
+        try:
+            self.available_times = self.fetcher.list_remote_times(case_id)
+        except Exception:
+            self.available_times = []
+
+    def open_drawer_convergence(self, case_id: str) -> None:
+        """Select a case for the drawer convergence plot.
+
+        Args:
+            case_id: Case whose residuals to display.
+        """
+        self.active_case_id = case_id
+        # Load residuals from DB results field — caller reads engine.active_case_id
+        row = self.db.get_case(case_id)
+        if row:
+            self.available_fields = list(
+                (row.get("results") or {}).keys()
+            )
 
     # ── Helpers ──────────────────────────────────────────────────────────
 

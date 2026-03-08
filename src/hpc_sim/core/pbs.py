@@ -234,3 +234,123 @@ class PBSManager:
                 results[name] = None
 
         return results
+
+
+# ============================================================
+# Slurm support
+# ============================================================
+
+_SLURM_STATE_MAP: dict[str, JobState] = {
+    "PENDING": JobState.QUEUED,
+    "RUNNING": JobState.RUNNING,
+    "COMPLETED": JobState.FINISHED,
+    "FAILED": JobState.UNKNOWN,      # reuse UNKNOWN as "terminal failure"
+    "CANCELLED": JobState.UNKNOWN,
+    "TIMEOUT": JobState.FINISHED,
+}
+
+# Public mapping used by tests / external code
+SLURM_DONE = JobState.FINISHED
+SLURM_FAILED = JobState.UNKNOWN
+
+
+def _map_slurm_state(raw: str) -> JobState:
+    """Map a Slurm state string to :class:`JobState`."""
+    return _SLURM_STATE_MAP.get(raw.upper(), JobState.UNKNOWN)
+
+
+class SlurmManager:
+    """Manage Slurm jobs via SSH.
+
+    Mirrors the :class:`PBSManager` interface so callers can swap schedulers
+    transparently.
+
+    Args:
+        ssh: An :class:`SSHExecutor` instance.
+
+    Example::
+
+        ssh = SSHExecutor.from_config(config)
+        slurm = SlurmManager(ssh)
+        job_id = slurm.submit("/home/user/case/run.sh")
+        print(slurm.status(job_id))
+    """
+
+    def __init__(self, ssh: SSHExecutor) -> None:
+        self.ssh = ssh
+
+    # ------------------------------------------------------------------ #
+    # Single-job operations
+    # ------------------------------------------------------------------ #
+
+    def submit(self, script_path: str) -> str:
+        """Submit a Slurm script with ``sbatch``.
+
+        Args:
+            script_path: Absolute path to the ``.sh`` file on the HPC.
+
+        Returns:
+            The Slurm job ID string (e.g. ``"987654"``).
+
+        Raises:
+            RuntimeError: If ``sbatch`` fails.
+        """
+        r = self.ssh.run(f"sbatch {script_path}", timeout=30)
+        if r.returncode != 0:
+            raise RuntimeError(f"sbatch failed: {r.stderr.strip()}")
+        # sbatch prints: "Submitted batch job 987654"
+        return r.stdout.strip().split()[-1]
+
+    def status(self, job_id: str) -> JobState:
+        """Query job state via ``squeue``.
+
+        Falls back to ``sacct`` if the job is no longer in the queue.
+
+        Args:
+            job_id: Slurm job ID.
+
+        Returns:
+            The current :class:`JobState`.
+        """
+        r = self.ssh.run(f"squeue -j {job_id} -h -o %T", timeout=30)
+        if r.returncode == 0 and r.stdout.strip():
+            return _map_slurm_state(r.stdout.strip())
+
+        # Job not in queue — query accounting
+        r2 = self.ssh.run(
+            f"sacct -j {job_id} --noheader -o State --parsable2", timeout=30
+        )
+        if r2.returncode == 0 and r2.stdout.strip():
+            raw = r2.stdout.strip().splitlines()[0].split("|")[0]
+            return _map_slurm_state(raw)
+
+        return JobState.UNKNOWN
+
+    def kill(self, job_id: str) -> None:
+        """Cancel a Slurm job with ``scancel``.
+
+        Args:
+            job_id: Slurm job ID.
+        """
+        self.ssh.run(f"scancel {job_id}", timeout=15)
+
+    # ------------------------------------------------------------------ #
+    # Batch submission
+    # ------------------------------------------------------------------ #
+
+    def submit_batch(self, script_paths: list) -> list[str]:
+        """Submit multiple scripts and return their job IDs.
+
+        Args:
+            script_paths: List of absolute remote paths to ``.sh`` files.
+
+        Returns:
+            List of job ID strings (empty string on failure for that entry).
+        """
+        job_ids: list[str] = []
+        for path in script_paths:
+            try:
+                job_ids.append(self.submit(path))
+            except RuntimeError:
+                job_ids.append("")
+        return job_ids

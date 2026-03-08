@@ -34,7 +34,7 @@ _STATE_TIMESTAMP: dict[CaseState, str] = {
     CaseState.DOWNLOADED: "downloaded_at",
 }
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 def _now() -> str:
@@ -153,6 +153,15 @@ class CaseDatabase:
                 version    INTEGER PRIMARY KEY,
                 applied_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS projects (
+                project_id   TEXT PRIMARY KEY,
+                name         TEXT NOT NULL,
+                profile_path TEXT,
+                local_base   TEXT,
+                remote_base  TEXT,
+                created_at   TEXT DEFAULT (datetime('now'))
+            );
         """)
         # Record schema version
         cur.execute(
@@ -177,21 +186,22 @@ class CaseDatabase:
             r["name"]
             for r in self._conn.execute("PRAGMA table_info(cases)").fetchall()
         }
-        cascade_cols = [
+        new_cols = [
             ("parent_case_id",   "TEXT DEFAULT NULL"),
             ("cascade_group_id", "TEXT DEFAULT NULL"),
             ("cascade_level",    "INTEGER DEFAULT NULL"),
+            ("project_id",       "TEXT DEFAULT NULL"),
         ]
-        needs_migration = any(col not in existing_cols for col, _ in cascade_cols)
+        needs_migration = any(col not in existing_cols for col, _ in new_cols)
         if not needs_migration:
             return
 
-        for col, col_def in cascade_cols:
+        for col, col_def in new_cols:
             if col not in existing_cols:
                 self._conn.execute(f"ALTER TABLE cases ADD COLUMN {col} {col_def}")
         self._conn.execute(
             "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)",
-            (2, _now()),
+            (3, _now()),
         )
         self._conn.commit()
 
@@ -225,7 +235,7 @@ class CaseDatabase:
 
         for col in (
             "local_dir", "remote_dir", "solver", "template_type", "mesh_type",
-            "ncpus", "end_time", "warm_source",
+            "ncpus", "end_time", "warm_source", "project_id",
         ):
             if col in kwargs:
                 cols.append(col)
@@ -691,6 +701,69 @@ class CaseDatabase:
             "WHERE cascade_group_id IS NOT NULL ORDER BY cascade_group_id"
         ).fetchall()
         return [r["cascade_group_id"] for r in rows]
+
+    # ------------------------------------------------------------------ #
+    # Projects
+    # ------------------------------------------------------------------ #
+
+    def add_project(
+        self,
+        project_id: str,
+        name: str,
+        profile_path: str | None = None,
+        local_base: str | None = None,
+        remote_base: str | None = None,
+    ) -> None:
+        """Add or replace a project record.
+
+        Args:
+            project_id: Unique project identifier.
+            name: Human-readable project name.
+            profile_path: Path to HPC profile YAML (optional).
+            local_base: Local base directory for cases (optional).
+            remote_base: Remote base directory for cases (optional).
+        """
+        self._conn.execute(
+            "INSERT OR REPLACE INTO projects "
+            "(project_id, name, profile_path, local_base, remote_base) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (project_id, name, profile_path, local_base, remote_base),
+        )
+        self._conn.commit()
+
+    def list_projects(self) -> list[dict]:
+        """Return all projects as a list of dicts."""
+        rows = self._conn.execute(
+            "SELECT * FROM projects ORDER BY project_id"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_project_summary(self) -> list[dict]:
+        """Return projects with per-state case counts.
+
+        Returns:
+            List of dicts with keys ``project_id``, ``name``,
+            ``profile_path``, and ``counts`` (a dict mapping state
+            names to counts, plus ``total``).
+        """
+        projects = self.list_projects()
+        result = []
+        for proj in projects:
+            pid = proj["project_id"]
+            rows = self._conn.execute(
+                "SELECT state, COUNT(*) AS n FROM cases "
+                "WHERE project_id = ? GROUP BY state",
+                (pid,),
+            ).fetchall()
+            counts: dict[str, int] = {r["state"]: r["n"] for r in rows}
+            counts["total"] = sum(counts.values())
+            result.append({
+                "project_id": pid,
+                "name": proj["name"],
+                "profile_path": proj["profile_path"],
+                "counts": counts,
+            })
+        return result
 
     # ------------------------------------------------------------------ #
     # Migration
