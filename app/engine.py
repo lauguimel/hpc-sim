@@ -32,16 +32,30 @@ class Engine:
         self.solver = OpenFOAMAdapter(
             apptainer_wrapper=config.apptainer_wrapper
         )
-        self.ssh = SSHExecutor(
-            host=config.hpc_host,
-            username=config.username,
-        )
-        self.fetcher = LazyFetcher(
-            ssh=self.ssh,
-            solver=self.solver,
-            config=config,
-        )
-        self._inv_builder = CaseInventoryBuilder(self.ssh, self.solver)
+
+        # Graceful offline mode: dashboard works without SSH
+        self.offline = False
+        self.ssh: Optional[SSHExecutor] = None
+        self.fetcher: Optional[LazyFetcher] = None
+        self._inv_builder: Optional[CaseInventoryBuilder] = None
+        try:
+            if not config.hpc_host or not config.username:
+                raise ConnectionError("No HPC host or username configured")
+            self.ssh = SSHExecutor(
+                host=config.hpc_host,
+                username=config.username,
+            )
+            # Test SSH connectivity with a quick command
+            self.ssh.run("echo ok", timeout=5)
+            self.fetcher = LazyFetcher(
+                ssh=self.ssh,
+                solver=self.solver,
+                config=config,
+            )
+            self._inv_builder = CaseInventoryBuilder(self.ssh, self.solver)
+        except Exception:
+            self.offline = True
+            self.ssh = None
 
         # Currently loaded visualisation state
         self.active_case_id: Optional[str] = None
@@ -57,7 +71,13 @@ class Engine:
         """Return all cases from DB as list of dicts for the table."""
         return self.db.get_all_cases()
 
+    def _require_ssh(self, action: str = "This action") -> None:
+        """Raise if SSH is not available."""
+        if self.offline:
+            raise ConnectionError(f"{action} requires SSH (currently offline)")
+
     def get_inventory(self, case_id: str) -> CaseInventory:
+        self._require_ssh("File inventory")
         row = self.db.get_case(case_id)
         return self._inv_builder.build(
             case_id=case_id,
@@ -69,6 +89,7 @@ class Engine:
 
     def load_case(self, case_id: str) -> None:
         """Select a case and populate available timesteps from remote."""
+        self._require_ssh("Load case")
         self.active_case_id = case_id
         self.active_time = None
         self.mesh = None
@@ -158,6 +179,7 @@ class Engine:
         Returns:
             Mapping case_id -> action string (e.g. "updated", "no_log").
         """
+        self._require_ssh("Poll convergence")
         monitor = ConvergenceMonitor()
         return monitor.poll(self.db, self.ssh, self.solver, case_ids=case_ids)
 
@@ -185,6 +207,7 @@ class Engine:
             :class:`SlurmManager` when ``config.scheduler.type == "slurm"``,
             otherwise :class:`PBSManager`.
         """
+        self._require_ssh("Scheduler")
         if self.config.scheduler.type == "slurm":
             return SlurmManager(self.ssh)
         return PBSManager(self.ssh)

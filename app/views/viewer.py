@@ -30,7 +30,7 @@ class ViewerView:
         self.ctrl = ctrl
         self.state = state
         self.plotter = pv.Plotter(off_screen=True)
-        self.plotter.background_color = "#1e1e2e"
+        self.plotter.background_color = "#0f1117"
 
     def build(self):
         with v3.VRow(style="height: 100%;"):
@@ -123,8 +123,9 @@ class ViewerView:
             # ── 3D Viewer ─────────────────────────────────────────────────
             with v3.VCol(cols=9, style="padding: 0; height: 100%;"):
                 with v3.VCard(
-                    style="height: 100%; background: #1e1e2e;",
+                    style="height: 100%;",
                     flat=True,
+                    color="background",
                 ):
                     # PyVista render window embedded in Trame
                     vtkw.VtkRemoteView(

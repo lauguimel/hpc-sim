@@ -17,6 +17,7 @@ import io
 from typing import TYPE_CHECKING
 
 from trame.widgets import vuetify3 as v3
+from trame.widgets import html as tw_html
 
 if TYPE_CHECKING:
     from app.engine import Engine
@@ -31,25 +32,20 @@ class DrawerView:
         self.state = state
 
     def build(self) -> None:
+        """Build the case detail panel content (rendered inside a VDialog in main.py)."""
         # Initialise drawer state
         self.state.drawer_open = False
         self.state.drawer_mode = None    # "viewer" | "convergence" | "files" | "stats"
         self.state.drawer_case_id = None
         self.state.drawer_convergence_img = ""  # base64 PNG
 
-        with v3.VNavigationDrawer(
-            v_model=("drawer_open", False),
-            location="end",
-            width="40%",
-            temporary=True,
-            style="background: #1a1d27;",
-        ):
+        # Content card — the VDialog wrapper is in main.py
+        with v3.VCard(style="min-height: 80vh;"):
             # ── Header ────────────────────────────────────────────────────
             with v3.VCardTitle(
-                style="display: flex; align-items: center; border-bottom: 1px solid #2196f3; padding: 12px 16px;"
+                style="display: flex; align-items: center; padding: 12px 16px;"
             ):
-                v3.Html(
-                    tag="span",
+                tw_html.Span(
                     v_text="drawer_case_id || 'Detail'",
                     style="flex: 1; font-size: 1rem;",
                 )
@@ -59,12 +55,11 @@ class DrawerView:
                     size="small",
                     click="drawer_open = false",
                 )
+            v3.VDivider()
 
             # ── Mode: viewer ───────────────────────────────────────────────
-            with v3.VContainer(
+            with v3.VCardText(
                 v_if="drawer_mode === 'viewer'",
-                fluid=True,
-                style="padding: 12px;",
             ):
                 v3.VSelect(
                     label="Timestep",
@@ -82,7 +77,6 @@ class DrawerView:
                     hide_details=True,
                     style="margin-bottom: 12px;",
                 )
-                # PyVista render widget — loaded lazily when drawer opens
                 v3.VAlert(
                     text="3D viewer available when a case with VTK data is selected.",
                     type="info",
@@ -92,10 +86,9 @@ class DrawerView:
                 )
 
             # ── Mode: convergence ──────────────────────────────────────────
-            with v3.VContainer(
+            with v3.VCardText(
                 v_if="drawer_mode === 'convergence'",
-                fluid=True,
-                style="padding: 12px; text-align: center;",
+                style="text-align: center;",
             ):
                 v3.VAlert(
                     text="No residuals available for this case.",
@@ -104,19 +97,15 @@ class DrawerView:
                     density="compact",
                     v_if="!drawer_convergence_img",
                 )
-                # Show base64 image when available
-                v3.Html(
-                    tag="img",
+                tw_html.Img(
                     v_if="drawer_convergence_img",
                     src=("drawer_convergence_img",),
                     style="max-width: 100%; border-radius: 4px;",
                 )
 
             # ── Mode: files ────────────────────────────────────────────────
-            with v3.VContainer(
+            with v3.VCardText(
                 v_if="drawer_mode === 'files'",
-                fluid=True,
-                style="padding: 12px;",
             ):
                 v3.VDataTable(
                     headers=("drawer_file_headers", [
@@ -130,10 +119,8 @@ class DrawerView:
                 )
 
             # ── Mode: stats ────────────────────────────────────────────────
-            with v3.VContainer(
+            with v3.VCardText(
                 v_if="drawer_mode === 'stats'",
-                fluid=True,
-                style="padding: 12px;",
             ):
                 v3.VDataTable(
                     headers=("drawer_stats_headers", [
@@ -187,30 +174,68 @@ class DrawerView:
         residuals = (row.get("results") or {}).get("residuals")
         if not residuals:
             return ""
+        return self._plot_residuals({case_id: residuals}, title=f"Convergence — {case_id}")
 
+    def render_convergence_overlay(self, case_ids: list[str]) -> str:
+        """Render multi-case convergence overlay as base64 PNG."""
+        all_residuals = {}
+        for cid in case_ids:
+            row = self.engine.db.get_case(cid)
+            if not row:
+                continue
+            residuals = (row.get("results") or {}).get("residuals")
+            if residuals:
+                all_residuals[cid] = residuals
+        if not all_residuals:
+            return ""
+        return self._plot_residuals(all_residuals, title=f"Convergence — {len(all_residuals)} cases")
+
+    def _plot_residuals(self, cases_residuals: dict, title: str = "Convergence") -> str:
+        """Render residuals dict as base64 PNG. Supports single or multi-case."""
         try:
             import matplotlib
             matplotlib.use("Agg")
-            import matplotlib.pyplot as plt  # noqa: PLC0415
+            import matplotlib.pyplot as plt
 
-            fig, ax = plt.subplots(figsize=(6, 3))
-            if isinstance(residuals, dict):
-                for field, values in residuals.items():
-                    ax.semilogy(values, label=field)
-                ax.legend(fontsize=8)
-            elif isinstance(residuals, list):
-                ax.semilogy(residuals)
-            ax.set_xlabel("Iteration")
-            ax.set_ylabel("Residual")
-            ax.set_title(f"Convergence — {case_id}")
-            fig.tight_layout()
+            _COLORS = ["#42a5f5", "#ef5350", "#66bb6a", "#ffa726", "#ab47bc", "#26c6da",
+                        "#ec407a", "#78909c", "#8d6e63", "#7cb342"]
 
-            buf = io.BytesIO()
-            fig.savefig(buf, format="png", dpi=100)
-            plt.close(fig)
-            buf.seek(0)
-            encoded = base64.b64encode(buf.read()).decode("ascii")
-            return f"data:image/png;base64,{encoded}"
+            multi_case = len(cases_residuals) > 1
+
+            with plt.style.context("dark_background"):
+                fig, ax = plt.subplots(figsize=(7, 4) if multi_case else (6, 3))
+                fig.patch.set_facecolor("#0f1117")
+                ax.set_facecolor("#1a1d27")
+
+                color_idx = 0
+                for case_id, residuals in cases_residuals.items():
+                    if isinstance(residuals, dict):
+                        for field, values in residuals.items():
+                            label = f"{case_id}/{field}" if multi_case else field
+                            ax.semilogy(values, label=label,
+                                        color=_COLORS[color_idx % len(_COLORS)],
+                                        linewidth=1.5, alpha=0.8)
+                            color_idx += 1
+                    elif isinstance(residuals, list):
+                        ax.semilogy(residuals, label=case_id,
+                                    color=_COLORS[color_idx % len(_COLORS)],
+                                    linewidth=1.5)
+                        color_idx += 1
+
+                ax.legend(fontsize=7, facecolor="#1a1d27", edgecolor="#333",
+                          ncol=2 if color_idx > 6 else 1, loc="upper right")
+                ax.set_xlabel("Iteration")
+                ax.set_ylabel("Residual")
+                ax.set_title(title, fontsize=11)
+                ax.grid(True, alpha=0.2)
+                fig.tight_layout()
+
+                buf = io.BytesIO()
+                fig.savefig(buf, format="png", dpi=120, facecolor=fig.get_facecolor())
+                plt.close(fig)
+                buf.seek(0)
+                encoded = base64.b64encode(buf.read()).decode("ascii")
+                return f"data:image/png;base64,{encoded}"
         except Exception:
             return ""
 
@@ -230,9 +255,31 @@ class DrawerView:
             return []
 
     def _load_stats(self, case_id: str) -> list[dict]:
-        """Return results as key/value rows for the drawer table."""
+        """Return results as key/value rows for the drawer table.
+
+        Skips 'residuals' (large blob) and formats values nicely.
+        """
         row = self.engine.db.get_case(case_id)
         if not row:
             return []
         results = row.get("results") or {}
-        return [{"key": k, "value": str(v)} for k, v in results.items()]
+        # Add useful case-level fields
+        stats = []
+        for field in ("state", "solver", "end_time", "ncpus"):
+            val = row.get(field)
+            if val is not None:
+                stats.append({"key": field, "value": str(val)})
+        # Add results fields (skip residuals blob and duplicates)
+        seen = {s["key"] for s in stats}
+        for k, v in results.items():
+            if k == "residuals":
+                if isinstance(v, dict):
+                    fields = list(v.keys())
+                    n_iter = max(len(vals) for vals in v.values()) if v else 0
+                    stats.append({"key": "residual_fields", "value": ", ".join(fields)})
+                    if "n_iterations" not in seen:
+                        stats.append({"key": "n_iterations", "value": str(n_iter)})
+                continue
+            if k not in seen:
+                stats.append({"key": k, "value": str(v)})
+        return stats
