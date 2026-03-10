@@ -88,17 +88,48 @@ class Engine:
     # ── Viewer ───────────────────────────────────────────────────────────
 
     def load_case(self, case_id: str) -> None:
-        """Select a case and populate available timesteps from remote."""
-        self._require_ssh("Load case")
+        """Select a case and populate available timesteps.
+
+        Checks local_dir first, then cache, then remote (if online).
+        Works in offline mode — no SSH required.
+        """
         self.active_case_id = case_id
         self.active_time = None
         self.mesh = None
-        self.available_times = self.fetcher.list_remote_times(case_id)
-        if self.available_times:
-            self.active_time = self.available_times[-1]  # latest by default
+
+        # 1. Local timesteps from DB local_dir
+        row = self.db.get_case(case_id)
+        local_times: list[float] = []
+        if row and row.get("local_dir"):
+            local_dir = Path(row["local_dir"])
+            if local_dir.exists():
+                local_times = self._list_local_times(local_dir)
+
+        # 2. Cache timesteps (from previous lazy downloads)
+        cache_times: list[float] = []
+        if self.fetcher:
+            cache_dir = self.fetcher.local_path(case_id)
+            if cache_dir.exists():
+                cache_times = self._list_local_times(cache_dir)
+
+        # 3. Remote timesteps (optional, only if online)
+        remote_times: list[float] = []
+        if not self.offline and self.fetcher:
+            try:
+                remote_times = self.fetcher.list_remote_times(case_id)
+            except Exception:
+                pass
+
+        all_times = sorted(set(local_times + cache_times + remote_times))
+        self.available_times = all_times
+        if all_times:
+            self.active_time = all_times[-1]
 
     def load_timestep(self, time: float, field: Optional[str] = None) -> bool:
-        """Download timestep if needed, load VTK into pyvista mesh."""
+        """Load a timestep into pyvista mesh.
+
+        Tries local_dir first, then cache, then lazy download from remote.
+        """
         if self.active_case_id is None:
             return False
 
@@ -106,31 +137,37 @@ class Engine:
         if field:
             self.active_field = field
 
-        # Refresh available fields from remote
-        self.available_fields = self.fetcher.list_remote_fields(
-            self.active_case_id, time
-        )
+        row = self.db.get_case(self.active_case_id)
 
-        # Lazy download
-        result = self.fetcher.fetch_timestep(
-            self.active_case_id, time, fields=[self.active_field]
-        )
-        if not result.ok:
-            return False
+        # 1. Try local_dir (original case directory)
+        if row and row.get("local_dir"):
+            local_dir = Path(row["local_dir"])
+            if self._try_load_from_dir(local_dir, time):
+                self._detect_fields_from_dir(local_dir, time)
+                return True
 
-        # Load into PyVista
-        vtk_path = self._find_vtk(result.local_path, time)
-        if vtk_path and vtk_path.exists():
-            self.mesh = pv.read(str(vtk_path))
-        else:
-            # Fallback: read OpenFOAM case directly with PyVista
-            foam_file = self._find_foam_file(result.local_path)
-            if foam_file:
-                reader = pv.OpenFOAMReader(str(foam_file))
-                reader.set_active_time_value(time)
-                self.mesh = reader.read()
+        # 2. Try cache dir
+        if self.fetcher:
+            cache_dir = self.fetcher.local_path(self.active_case_id)
+            if self._try_load_from_dir(cache_dir, time):
+                self._detect_fields_from_dir(cache_dir, time)
+                return True
 
-        return self.mesh is not None
+            # 3. Lazy download from remote if online
+            if not self.offline:
+                try:
+                    self.available_fields = self.fetcher.list_remote_fields(
+                        self.active_case_id, time
+                    )
+                except Exception:
+                    pass
+                result = self.fetcher.fetch_timestep(
+                    self.active_case_id, time, fields=[self.active_field]
+                )
+                if result.ok and result.local_path:
+                    return self._try_load_from_dir(result.local_path, time)
+
+        return False
 
     # ── Sweep / Export ───────────────────────────────────────────────────
 
@@ -247,12 +284,7 @@ class Engine:
         Args:
             case_id: Case to visualise.
         """
-        self.active_case_id = case_id
-        # Populate available_times via fetcher if SSH available
-        try:
-            self.available_times = self.fetcher.list_remote_times(case_id)
-        except Exception:
-            self.available_times = []
+        self.load_case(case_id)
 
     def open_drawer_convergence(self, case_id: str) -> None:
         """Select a case for the drawer convergence plot.
@@ -269,6 +301,48 @@ class Engine:
             )
 
     # ── Helpers ──────────────────────────────────────────────────────────
+
+    def _list_local_times(self, case_dir: Path) -> list[float]:
+        """List numeric timestep directories in a local case directory."""
+        times = []
+        for d in case_dir.iterdir():
+            if d.is_dir():
+                try:
+                    t = float(d.name)
+                    if t > 0:  # skip "0" (initial conditions)
+                        times.append(t)
+                except ValueError:
+                    pass
+        return sorted(times)
+
+    def _try_load_from_dir(self, case_dir: Path, time: float) -> bool:
+        """Try loading mesh from a case directory (VTK first, OpenFOAM fallback)."""
+        if not case_dir.exists():
+            return False
+        vtk_path = self._find_vtk(case_dir, time)
+        if vtk_path and vtk_path.exists():
+            self.mesh = pv.read(str(vtk_path))
+            return True
+        foam_file = self._find_foam_file(case_dir)
+        if foam_file:
+            try:
+                reader = pv.OpenFOAMReader(str(foam_file))
+                reader.set_active_time_value(time)
+                self.mesh = reader.read()
+                return self.mesh is not None
+            except Exception:
+                return False
+        return False
+
+    def _detect_fields_from_dir(self, case_dir: Path, time: float) -> None:
+        """Detect available fields from a local timestep directory."""
+        time_str = str(int(time)) if time == int(time) else str(time)
+        time_dir = case_dir / time_str
+        if time_dir.is_dir():
+            self.available_fields = [
+                f.name for f in sorted(time_dir.iterdir())
+                if f.is_file() and not f.name.startswith(".")
+            ]
 
     def _find_vtk(self, case_dir: Optional[Path], time: float) -> Optional[Path]:
         if not case_dir:

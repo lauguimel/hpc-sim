@@ -83,9 +83,9 @@ def create_app(config: HPCConfig, db_path: Path):
     # ── Shared state ──────────────────────────────────────────────────────
     state.active_view = "home"          # "home" | "project"
     state.active_project_id = None
-    # Right drawer (case detail)
+    # Right drawer (case detail — kept for backward compat with drawer.py)
     state.drawer_open = False
-    state.drawer_mode = None            # "viewer" | "convergence" | "files" | "stats"
+    state.drawer_mode = None
     state.drawer_case_id = None
     state.drawer_convergence_img = ""
     state.drawer_files = []
@@ -102,21 +102,31 @@ def create_app(config: HPCConfig, db_path: Path):
     state.active_time = None
     state.available_times = []
     state.available_fields = []
-    # Expandable panels (dual-table cases view)
-    state.local_expanded_id = None       # case_id of open panel in local table
-    state.local_expanded_mode = None     # "files" | "params" | "mesh"
-    state.remote_expanded_id = None      # case_id of open panel in remote table
-    state.remote_expanded_mode = None    # "convergence" | "results"
-    state.panel_convergence_img = ""     # base64 PNG for convergence panel
-    state.panel_stats = []               # [{key, value}] for results panel
-    state.panel_files = []               # [{path, local, remote}] for files panel
-    state.panel_params = []              # [{key, value}] for params panel
+    # Unified cases table — expand panels
+    state.expanded_case_id = None        # case_id of open inline panel
+    state.expanded_tab = "overview"      # active tab: overview|convergence|results|files|log
+    state.pending_expand = ""            # JS→server trigger: "case_id:tab"
+    state.panel_overview = []            # [{key, value}] params + metadata
+    state.panel_convergence_img = ""     # base64 PNG
+    state.panel_results = []             # [{key, value}] results stats
+    state.panel_files = []               # [{path, local, remote}]
+    state.panel_log = ""                 # solver log text (last 200 lines)
+    # Selection + contextual actions
+    state.selected_case_ids = []
+    state.action_bar_actions = []        # ["submit", "poll", "download", ...]
+    state.pending_case_action = ""       # JS→server: "action:case_id"
+    # Filters
+    state.active_group_filter = None
+    state.cases_search = ""
     # UI
     state.loading = False
     state.status_msg = "Ready"
     state.offline = engine.offline
     state.import_manifest_path = ""
     state.new_sweep_yaml_path = ""
+    # Download progress
+    state.download_progress = 0          # 0-100
+    state.download_msg = ""
     # 3D viewer dialog
     state.viewer_open = False
     # Convergence overlay dialog
@@ -347,11 +357,27 @@ def create_app(config: HPCConfig, db_path: Path):
 
         # Status bar
         with layout.footer:
-            v3.VChip(
-                v_text="status_msg",
-                size="small",
-                variant="text",
-            )
+            with tw_html.Div(style="width: 100%;"):
+                v3.VProgressLinear(
+                    v_if="download_progress > 0",
+                    model_value=("download_progress",),
+                    color="primary",
+                    height=4,
+                    style="margin-bottom: 4px;",
+                )
+                with tw_html.Div(style="display: flex; align-items: center; gap: 8px;"):
+                    v3.VChip(
+                        v_text="status_msg",
+                        size="small",
+                        variant="text",
+                    )
+                    v3.VChip(
+                        v_if="download_msg",
+                        v_text="download_msg",
+                        size="small",
+                        variant="tonal",
+                        color="info",
+                    )
 
     return server
 

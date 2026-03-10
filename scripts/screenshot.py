@@ -51,7 +51,7 @@ def capture(port: int = DEFAULT_PORT) -> None:
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
             page.goto(f"http://localhost:{port}/")
             page.wait_for_load_state("networkidle")
             time.sleep(1.5)  # let Vuetify animations settle
@@ -67,17 +67,60 @@ def capture(port: int = DEFAULT_PORT) -> None:
                 time.sleep(0.8)
                 page.screenshot(path=str(SCREENSHOTS / "settings.png"))
                 print(f"Saved: {SCREENSHOTS / 'settings.png'}")
-                # Close dialog
                 page.keyboard.press("Escape")
                 time.sleep(0.5)
 
-            # 3. Click OPEN button on first project card (if any)
+            # 3. Click OPEN button on first project card
             open_btn = page.locator("text=OPEN").first
             if open_btn.is_visible():
                 open_btn.click()
                 time.sleep(1.5)
                 page.screenshot(path=str(SCREENSHOTS / "cases.png"), full_page=True)
                 print(f"Saved: {SCREENSHOTS / 'cases.png'}")
+
+            # 4. Expand Overview panel via JS state
+            page.evaluate("""() => {
+                window.trame.state.set('expanded_case_id', 'rheotool_001');
+                window.trame.state.set('expanded_tab', 'overview');
+                window.trame.state.set('pending_expand', 'rheotool_001:overview');
+            }""")
+            time.sleep(3.0)
+            page.screenshot(path=str(SCREENSHOTS / "case_overview.png"), full_page=True)
+            print(f"Saved: {SCREENSHOTS / 'case_overview.png'}")
+
+            # 5-8. Switch tabs via JS state
+            for tab_name in ["convergence", "results", "files", "log"]:
+                page.evaluate(f"""() => {{
+                    window.trame.state.set('expanded_tab', '{tab_name}');
+                    window.trame.state.set('pending_expand', 'rheotool_001:{tab_name}');
+                }}""")
+                time.sleep(2.0)
+                page.screenshot(
+                    path=str(SCREENSHOTS / f"case_{tab_name}.png"), full_page=True
+                )
+                print(f"Saved: {SCREENSHOTS / f'case_{tab_name}.png'}")
+
+            # 9. Close expanded panel before clicking toolbar buttons
+            page.evaluate("() => window.trame.state.set('expanded_case_id', null)")
+            time.sleep(0.5)
+
+            # 10. Compare convergence
+            compare_btn = page.locator("button:has-text('Compare convergence')")
+            if compare_btn.count() > 0 and compare_btn.first.is_visible():
+                compare_btn.first.click()
+                time.sleep(2.0)
+                page.screenshot(path=str(SCREENSHOTS / "compare_convergence.png"))
+                print(f"Saved: {SCREENSHOTS / 'compare_convergence.png'}")
+                page.keyboard.press("Escape")
+                time.sleep(0.5)
+
+            # 11. Group filter — click a group chip to test filtering
+            group_chip = page.locator(".v-chip:has-text('res_500m')").first
+            if group_chip.count() > 0 and group_chip.is_visible():
+                group_chip.click()
+                time.sleep(0.8)
+                page.screenshot(path=str(SCREENSHOTS / "group_filter.png"), full_page=True)
+                print(f"Saved: {SCREENSHOTS / 'group_filter.png'}")
 
             browser.close()
             print(f"\nDone — {len(list(SCREENSHOTS.glob('*.png')))} screenshots in {SCREENSHOTS}/")

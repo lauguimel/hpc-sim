@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from trame.widgets import vuetify3 as v3
@@ -240,7 +241,11 @@ class DrawerView:
             return ""
 
     def _load_files(self, case_id: str) -> list[dict]:
-        """Return file inventory rows for the drawer table."""
+        """Return file inventory rows for the drawer table.
+
+        Falls back to local-only listing if SSH is unavailable.
+        """
+        # Try full inventory (needs SSH for remote comparison)
         try:
             inv = self.engine.get_inventory(case_id)
             return [
@@ -252,7 +257,46 @@ class DrawerView:
                 for f in inv.files
             ]
         except Exception:
+            pass
+        # Fallback: list local files only
+        row = self.engine.db.get_case(case_id)
+        if not row or not row.get("local_dir"):
             return []
+        local_dir = Path(row["local_dir"])
+        if not local_dir.exists():
+            return []
+        return [
+            {"path": str(f.relative_to(local_dir)), "local": "yes", "remote": "—"}
+            for f in sorted(local_dir.rglob("*")) if f.is_file()
+        ][:200]
+
+    def _load_log(self, case_id: str) -> str:
+        """Load solver log text for a case (last 200 lines).
+
+        Searches local_dir then cache dir for log files.
+        """
+        row = self.engine.db.get_case(case_id)
+        if not row:
+            return "Case not found."
+        search_dirs = []
+        if row.get("local_dir"):
+            search_dirs.append(Path(row["local_dir"]))
+        if self.engine.fetcher:
+            search_dirs.append(self.engine.fetcher.local_path(case_id))
+        for log_dir in search_dirs:
+            if not log_dir.exists():
+                continue
+            # Search for common OpenFOAM log names
+            for pattern in ["log.simpleFoam", "log.*Foam", "log.*"]:
+                logs = sorted(log_dir.glob(pattern))
+                if logs:
+                    try:
+                        text = logs[0].read_text(errors="replace")
+                        lines = text.splitlines()
+                        return "\n".join(lines[-200:])
+                    except Exception:
+                        continue
+        return "No log file found. Download logs first."
 
     def _load_stats(self, case_id: str) -> list[dict]:
         """Return results as key/value rows for the drawer table.
@@ -277,9 +321,12 @@ class DrawerView:
                     fields = list(v.keys())
                     n_iter = max(len(vals) for vals in v.values()) if v else 0
                     stats.append({"key": "residual_fields", "value": ", ".join(fields)})
+                    seen.add("residual_fields")
                     if "n_iterations" not in seen:
                         stats.append({"key": "n_iterations", "value": str(n_iter)})
+                        seen.add("n_iterations")
                 continue
             if k not in seen:
                 stats.append({"key": k, "value": str(v)})
+                seen.add(k)
         return stats
